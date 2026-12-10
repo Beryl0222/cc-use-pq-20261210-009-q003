@@ -2,7 +2,7 @@
 
 export * from './types/stream-types';
 export { Utf8ByteCursor, Utf8StepOutcome } from './encoding/utf8-cursor';
-export { IncrementalJsonMachine, JsonFinishResult } from './json/incremental-json-machine';
+export { IncrementalJsonMachine, JsonFinishResult, JsonMachineResetOptions, computeFieldContentDigest, deriveCoreFieldNames } from './json/incremental-json-machine';
 export { HybridTagLexer, LexerStepOutcome, RawLexerToken } from './lexer/hybrid-tag-lexer';
 export { ContractNormalizer, NormalizationOutcome, NormalizedDomainToken } from './protocol/contract-normalizer';
 export { TimelineSessionEngine, TimelineStepOutcome } from './session/timeline-engine';

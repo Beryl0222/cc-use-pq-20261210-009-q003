@@ -137,7 +137,7 @@ describe('HybridTagLexer 跨块前缀挂起、RAW 原文块与缓冲上限保护
   });
 
   it('当未闭合标签超出 maxPendingBytes 时立即发出 BUFFER_LIMIT_EXCEEDED 并经 @@CUE-SYNC@@ 恢复', () => {
-    const config = { maxPendingBytes: 80, maxJsonDepth: 12, strictEntityCheck: true };
+    const config = { ...DEFAULT_PROCESSOR_CONFIG, maxPendingBytes: 80, maxJsonDepth: 12 };
     const stream =
       '<cue id="ok-1">短句\n</cue>' +
       '<tool_event name="policy_card">{"long":"' +

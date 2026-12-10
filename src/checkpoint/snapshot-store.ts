@@ -98,9 +98,11 @@ export class CheckpointSnapshotStore {
       expectedConfig &&
       (expectedConfig.maxPendingBytes !== candidate.config.maxPendingBytes ||
         expectedConfig.maxJsonDepth !== candidate.config.maxJsonDepth ||
-        expectedConfig.strictEntityCheck !== candidate.config.strictEntityCheck)
+        expectedConfig.strictEntityCheck !== candidate.config.strictEntityCheck ||
+        expectedConfig.maxFieldResidentBytes !== candidate.config.maxFieldResidentBytes ||
+        expectedConfig.maxToolEventScanBytes !== candidate.config.maxToolEventScanBytes)
     ) {
-      throw new CheckpointIntegrityError('CONFIG_MISMATCH', '恢复配置与快照生成时的缓冲上限或嵌套深度配置不一致');
+      throw new CheckpointIntegrityError('CONFIG_MISMATCH', '恢复配置与快照生成时的缓冲上限、嵌套深度或流式裁剪配置不一致');
     }
     return candidate as ProcessorCheckpointEnvelope;
   }

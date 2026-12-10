@@ -14,6 +14,8 @@ interface ParsedCliArgs {
   readonly targetFile: string;
   readonly maxPendingBytes: number;
   readonly maxJsonDepth: number;
+  readonly maxFieldResidentBytes: number;
+  readonly maxToolEventScanBytes: number;
   readonly splitAt: number;
 }
 
@@ -22,6 +24,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const targetFile = argv[1] ?? '';
   let maxPendingBytes = DEFAULT_PROCESSOR_CONFIG.maxPendingBytes;
   let maxJsonDepth = DEFAULT_PROCESSOR_CONFIG.maxJsonDepth;
+  let maxFieldResidentBytes = DEFAULT_PROCESSOR_CONFIG.maxFieldResidentBytes;
+  let maxToolEventScanBytes = DEFAULT_PROCESSOR_CONFIG.maxToolEventScanBytes;
   let splitAt = -1;
 
   for (let i = 2; i < argv.length; i += 1) {
@@ -31,6 +35,12 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       i += 1;
     } else if (arg === '--max-depth' && argv[i + 1]) {
       maxJsonDepth = Number.parseInt(argv[i + 1]!, 10);
+      i += 1;
+    } else if (arg === '--max-field-resident' && argv[i + 1]) {
+      maxFieldResidentBytes = Number.parseInt(argv[i + 1]!, 10);
+      i += 1;
+    } else if (arg === '--max-tool-scan' && argv[i + 1]) {
+      maxToolEventScanBytes = Number.parseInt(argv[i + 1]!, 10);
       i += 1;
     } else if (arg === '--split-at' && argv[i + 1]) {
       splitAt = Number.parseInt(argv[i + 1]!, 10);
@@ -42,10 +52,10 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
   if (!subcommand || !targetFile) {
     throw new Error(
-      '用法: stagecue-cli <parse|verify-splits|checkpoint-replay> <文件路径> [--max-pending N] [--max-depth N] [--split-at N]',
+      '用法: stagecue-cli <parse|verify-splits|checkpoint-replay> <文件路径> [--max-pending N] [--max-depth N] [--max-field-resident N] [--max-tool-scan N] [--split-at N]',
     );
   }
-  return { subcommand, targetFile, maxPendingBytes, maxJsonDepth, splitAt };
+  return { subcommand, targetFile, maxPendingBytes, maxJsonDepth, maxFieldResidentBytes, maxToolEventScanBytes, splitAt };
 }
 
 export function executeCli(
@@ -73,6 +83,8 @@ export function executeCli(
     maxPendingBytes: args.maxPendingBytes,
     maxJsonDepth: args.maxJsonDepth,
     strictEntityCheck: true,
+    maxFieldResidentBytes: args.maxFieldResidentBytes,
+    maxToolEventScanBytes: args.maxToolEventScanBytes,
   };
 
   if (args.subcommand === 'parse') {

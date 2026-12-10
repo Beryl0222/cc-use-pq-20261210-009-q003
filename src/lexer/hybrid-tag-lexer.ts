@@ -1,14 +1,14 @@
 // 混合文本、场控标签、原文块与工具事件闭合边界的任意切分词法状态机
 // 严格保证真正 EOF 前待定前缀不提前冲刷，追踪峰值待定缓冲字节并支持 @@CUE-SYNC@@ 重同步
 
-import { IncrementalJsonMachine } from '../json/incremental-json-machine';
-import { DecodedCharSpan, JsonValue, StreamDiagnostic, StreamProcessorConfig } from '../types/stream-types';
+import { deriveCoreFieldNames, IncrementalJsonMachine } from '../json/incremental-json-machine';
+import { DecodedCharSpan, JsonValue, StreamDiagnostic, StreamProcessorConfig, TrimmedFieldDigest } from '../types/stream-types';
 
 export type RawLexerToken =
   | { readonly kind: 'text'; readonly text: string; readonly isVerbatimRaw: boolean; readonly startByteOffset: number; readonly endByteOffset: number }
   | { readonly kind: 'open_tag'; readonly tagName: string; readonly attributes: Readonly<Record<string, string>>; readonly selfClosing: boolean; readonly startByteOffset: number; readonly endByteOffset: number }
   | { readonly kind: 'close_tag'; readonly tagName: string; readonly startByteOffset: number; readonly endByteOffset: number }
-  | { readonly kind: 'tool_event'; readonly attributes: Readonly<Record<string, string>>; readonly jsonOk: boolean; readonly jsonValue?: JsonValue; readonly startByteOffset: number; readonly endByteOffset: number }
+  | { readonly kind: 'tool_event'; readonly attributes: Readonly<Record<string, string>>; readonly jsonOk: boolean; readonly jsonValue?: JsonValue; readonly trimmedFields: readonly TrimmedFieldDigest[]; readonly startByteOffset: number; readonly endByteOffset: number }
   | { readonly kind: 'sync_marker'; readonly discardedByteLength: number; readonly reason: 'explicit_barrier' | 'fault_recovery'; readonly startByteOffset: number; readonly endByteOffset: number };
 
 export interface LexerStepOutcome { readonly tokens: readonly RawLexerToken[]; readonly diagnostics: readonly StreamDiagnostic[] }
@@ -66,6 +66,7 @@ export class HybridTagLexer {
   private toolAttributes: Record<string, string> = {};
   private toolCloseProbeSpans: DecodedCharSpan[] = [];
   private toolJsonDiagnosticEmitted = false;
+  private toolTrimmedFields: TrimmedFieldDigest[] = [];
   private faultStartByte = 0;
   private resyncMatchLen = 0;
 
@@ -119,6 +120,7 @@ export class HybridTagLexer {
     }
     this.mode = 'plain_text';
     this.pendingBytes = 0;
+    this.toolTrimmedFields = [];
     return { tokens, diagnostics };
   }
 
@@ -136,6 +138,7 @@ export class HybridTagLexer {
       attrEntityStartByte: this.attrEntityStartByte, toolOpenStartByte: this.toolOpenStartByte,
       toolAttributes: { ...this.toolAttributes }, toolCloseProbeSpans: structuredClone(this.toolCloseProbeSpans),
       toolJsonDiagnosticEmitted: this.toolJsonDiagnosticEmitted,
+      toolTrimmedFields: this.toolTrimmedFields.map((f) => ({ ...f })),
       faultStartByte: this.faultStartByte, resyncMatchLen: this.resyncMatchLen,
     };
   }
@@ -154,6 +157,7 @@ export class HybridTagLexer {
     this.toolOpenStartByte = Number(raw.toolOpenStartByte ?? 0); this.toolAttributes = { ...((raw.toolAttributes as Record<string, string>) ?? {}) };
     this.toolCloseProbeSpans = structuredClone((raw.toolCloseProbeSpans as DecodedCharSpan[]) ?? []);
     this.toolJsonDiagnosticEmitted = Boolean(raw.toolJsonDiagnosticEmitted);
+    this.toolTrimmedFields = ((raw.toolTrimmedFields as TrimmedFieldDigest[]) ?? []).map((f) => ({ ...f }));
     this.faultStartByte = Number(raw.faultStartByte ?? 0); this.resyncMatchLen = Number(raw.resyncMatchLen ?? 0);
   }
 
@@ -346,7 +350,12 @@ export class HybridTagLexer {
     if (this.currentTagName === 'tool_event' && !selfClosing) {
       this.toolOpenStartByte = this.tagStartByte; this.toolAttributes = attrs;
       this.toolCloseProbeSpans = []; this.toolJsonDiagnosticEmitted = false;
-      this.jsonMachine.reset(this.config.maxJsonDepth); this.mode = 'tool_body';
+      this.toolTrimmedFields = [];
+      this.jsonMachine.reset(this.config.maxJsonDepth, {
+        coreFieldNames: deriveCoreFieldNames(attrs.name ?? attrs.kind ?? ''),
+        maxFieldResidentBytes: this.config.maxFieldResidentBytes,
+      });
+      this.mode = 'tool_body';
       return;
     }
     tokens.push({ kind: 'open_tag', tagName: this.currentTagName, attributes: attrs, selfClosing, startByteOffset: this.tagStartByte, endByteOffset });
@@ -374,7 +383,12 @@ export class HybridTagLexer {
         if (!finishRes.ok && finishRes.diagnostic && !this.toolJsonDiagnosticEmitted) {
           this.toolJsonDiagnosticEmitted = true; diagnostics.push(finishRes.diagnostic);
         }
-        tokens.push({ kind: 'tool_event', attributes: { ...this.toolAttributes }, jsonOk: finishRes.ok, jsonValue: finishRes.value, startByteOffset: this.toolOpenStartByte, endByteOffset: span.byteEnd });
+        this.toolTrimmedFields = [...finishRes.trimmedFields];
+        tokens.push({
+          kind: 'tool_event', attributes: { ...this.toolAttributes }, jsonOk: finishRes.ok,
+          jsonValue: finishRes.value, trimmedFields: this.toolTrimmedFields,
+          startByteOffset: this.toolOpenStartByte, endByteOffset: span.byteEnd,
+        });
         this.toolCloseProbeSpans = []; this.mode = 'plain_text';
         return;
       }
@@ -409,7 +423,8 @@ export class HybridTagLexer {
       this.pendingBytes = earliestPending >= 0 ? currentByteEnd - earliestPending : 0;
     } else if (this.mode === 'tool_body' || this.mode === 'tool_close_probe') {
       earliestPending = this.toolOpenStartByte;
-      this.pendingBytes = currentByteEnd - this.toolOpenStartByte;
+      // 已被流式摘要消化的裁剪字段字节不再驻留待定内存
+      this.pendingBytes = Math.max(0, currentByteEnd - this.toolOpenStartByte - this.jsonMachine.trimmedDiscardedBytes);
     } else if (this.mode === 'fault_resync') {
       this.pendingBytes = this.resyncMatchLen;
     } else {
@@ -418,6 +433,21 @@ export class HybridTagLexer {
     }
     const totalPending = this.pendingBytes + extraUtf8PendingBytes;
     if (totalPending > this.peakBytes) this.peakBytes = totalPending;
+
+    // 单条 <tool_event> 累计物理扫描跨度硬上限：防止缺少闭合引号/标签的坏载荷吞掉后续全部 <cue>
+    if (
+      (this.mode === 'tool_body' || this.mode === 'tool_close_probe') &&
+      currentByteEnd - this.toolOpenStartByte > this.config.maxToolEventScanBytes
+    ) {
+      this.flushPlainText(tokens);
+      diagnostics.push(this.makeDiag(
+        'TOOL_EVENT_SCAN_LIMIT_EXCEEDED', 'error', this.toolOpenStartByte, currentByteEnd,
+        `单条 <tool_event> 累计物理扫描跨度（${currentByteEnd - this.toolOpenStartByte} 字节）超过上限 ${this.config.maxToolEventScanBytes}`,
+      ));
+      this.clearAllBuffersForFault(this.toolOpenStartByte);
+      return;
+    }
+
     if (this.mode !== 'fault_resync' && totalPending > this.config.maxPendingBytes) {
       const overflowStart = earliestPending >= 0 ? earliestPending : currentByteEnd;
       this.flushPlainText(tokens);
@@ -433,7 +463,8 @@ export class HybridTagLexer {
     this.rawBracketCount = 0; this.commentDashCount = 0; this.currentTagName = '';
     this.currentAttributes = {}; this.currentAttrName = ''; this.currentAttrVal = '';
     this.attrEntityActive = false; this.attrEntityBuffer = ''; this.toolAttributes = {};
-    this.toolCloseProbeSpans = []; this.jsonMachine.reset(this.config.maxJsonDepth);
+    this.toolCloseProbeSpans = []; this.toolTrimmedFields = [];
+    this.jsonMachine.reset(this.config.maxJsonDepth);
     this.faultStartByte = faultStart; this.resyncMatchLen = 0; this.pendingBytes = 0;
     this.mode = 'fault_resync';
   }

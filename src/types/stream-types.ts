@@ -14,7 +14,8 @@ export type DiagnosticCode =
   | 'LEXER_UNESCAPED_LT' | 'LEXER_UNKNOWN_ENTITY' | 'LEXER_MALFORMED_TAG'
   | 'LEXER_UNCLOSED_TAG_AT_EOF' | 'LEXER_UNCLOSED_RAW_AT_EOF'
   | 'LEXER_UNCLOSED_COMMENT_AT_EOF' | 'LEXER_UNCLOSED_TOOL_EVENT_AT_EOF'
-  | 'BUFFER_LIMIT_EXCEEDED' | 'JSON_SYNTAX_ERROR' | 'JSON_DEPTH_EXCEEDED'
+  | 'BUFFER_LIMIT_EXCEEDED' | 'TOOL_EVENT_SCAN_LIMIT_EXCEEDED'
+  | 'JSON_SYNTAX_ERROR' | 'JSON_DEPTH_EXCEEDED'
   | 'CONTRACT_UNKNOWN_TAG' | 'CONTRACT_INVALID_ATTRIBUTE'
   | 'CONTRACT_INVALID_TOOL_PAYLOAD' | 'CONTRACT_PUBLIC_REFERRAL_LEAK'
   | 'TIMELINE_NESTED_CUE' | 'TIMELINE_UNMATCHED_CLOSE' | 'TIMELINE_TURN_OUT_OF_ORDER'
@@ -63,6 +64,17 @@ export interface RedactionOpenRecord {
   readonly reason: string;
 }
 
+// 流式裁剪字段的确定性摘要记录：下游可据此核对被裁剪的原始扩展材料是否一致
+export interface TrimmedFieldDigest {
+  readonly fieldName: string;
+  readonly originalByteLength: number;
+  readonly originalCharCount: number;
+  readonly contentDigest: string;
+  // 该字段值在输入流中的物理字节区间 [startByteOffset, endByteOffset)
+  readonly startByteOffset: number;
+  readonly endByteOffset: number;
+}
+
 export interface PolicyCardPayload {
   readonly kind: 'policy_card';
   readonly schemaVersion: SchemaVersion;
@@ -74,6 +86,7 @@ export interface PolicyCardPayload {
   readonly applicableGroups: readonly string[];
   readonly effectivePeriod: string;
   readonly cautionNote?: string;
+  readonly trimmedFields?: readonly TrimmedFieldDigest[];
 }
 
 export interface HandoffTicketPayload {
@@ -87,6 +100,7 @@ export interface HandoffTicketPayload {
   readonly slaHours: number;
   readonly contactChannel: 'private_inbox' | 'callback_window' | 'public_screen';
   readonly requiresMaterialCheck: boolean;
+  readonly trimmedFields?: readonly TrimmedFieldDigest[];
 }
 
 export interface FollowupPlanPayload {
@@ -99,6 +113,7 @@ export interface FollowupPlanPayload {
   readonly checklist: readonly string[];
   readonly deadlineHours: number;
   readonly ownerDepartment: string;
+  readonly trimmedFields?: readonly TrimmedFieldDigest[];
 }
 
 export type NormalizedToolPayload = PolicyCardPayload | HandoffTicketPayload | FollowupPlanPayload;
@@ -167,12 +182,18 @@ export interface StreamProcessorConfig {
   readonly maxPendingBytes: number;
   readonly maxJsonDepth: number;
   readonly strictEntityCheck: boolean;
+  // 单个顶层 JSON 字段允许在待定内存中驻留的最大原始字节数；超出的非核心字段将转为流式裁剪
+  readonly maxFieldResidentBytes: number;
+  // 单条 <tool_event> 允许累计物理扫描的最大字节跨度；超出即熔断并转入 @@CUE-SYNC@@
+  readonly maxToolEventScanBytes: number;
 }
 
 export const DEFAULT_PROCESSOR_CONFIG: StreamProcessorConfig = {
   maxPendingBytes: 4096,
   maxJsonDepth: 24,
   strictEntityCheck: true,
+  maxFieldResidentBytes: 512,
+  maxToolEventScanBytes: 1024 * 1024,
 };
 
 export interface StepPushResult {

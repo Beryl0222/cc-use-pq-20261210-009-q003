@@ -6,7 +6,7 @@ import {
   CueOpenRecord, CueVisibilityMode, FollowupPlanPayload, HandoffTicketPayload,
   JsonValue, NormalizedToolPayload, PolicyCardPayload, RedactionKind,
   RedactionOpenRecord, ReviewStampRecord, SchemaVersion, SegmentMarkerRecord,
-  SegmentPhase, SpeakerRole, StampVerdict, StreamDiagnostic,
+  SegmentPhase, SpeakerRole, StampVerdict, StreamDiagnostic, TrimmedFieldDigest,
 } from '../types/stream-types';
 
 export type NormalizedDomainToken =
@@ -119,7 +119,7 @@ export class ContractNormalizer {
   }
 
   private normalizeToolEvent(token: Extract<RawLexerToken, { kind: 'tool_event' }>, activeCueMode?: CueVisibilityMode, activeCueId?: string): NormalizationOutcome {
-    const { attributes, jsonOk, jsonValue, startByteOffset, endByteOffset } = token;
+    const { attributes, jsonOk, jsonValue, trimmedFields, startByteOffset, endByteOffset } = token;
     if (!jsonOk) return { domainTokens: [], diagnostics: [] };
     if (typeof jsonValue !== 'object' || jsonValue === null || Array.isArray(jsonValue)) {
       return { domainTokens: [], diagnostics: [this.diag('CONTRACT_INVALID_TOOL_PAYLOAD', 'error', startByteOffset, endByteOffset, '<tool_event> JSON 根值必须是对象', activeCueId)] };
@@ -135,15 +135,16 @@ export class ContractNormalizer {
 
     const eventId = attributes.id ?? attributes.event_id ?? `${toolName || 'evt'}-${startByteOffset}`;
     const cueId = attributes.cue ?? attributes.cue_id ?? activeCueId;
+    const trimmed = trimmedFields.length > 0 ? [...trimmedFields] : undefined;
 
-    if (toolName === 'policy_card') return this.normalizePolicyCard(obj, schemaVersion, eventId, cueId, activeCueMode, startByteOffset, endByteOffset);
-    if (toolName === 'handoff_ticket') return this.normalizeHandoffTicket(obj, schemaVersion, eventId, cueId, activeCueMode, startByteOffset, endByteOffset);
-    if (toolName === 'followup_plan') return this.normalizeFollowupPlan(obj, schemaVersion, eventId, cueId, startByteOffset, endByteOffset);
+    if (toolName === 'policy_card') return this.normalizePolicyCard(obj, schemaVersion, eventId, cueId, activeCueMode, startByteOffset, endByteOffset, trimmed);
+    if (toolName === 'handoff_ticket') return this.normalizeHandoffTicket(obj, schemaVersion, eventId, cueId, activeCueMode, startByteOffset, endByteOffset, trimmed);
+    if (toolName === 'followup_plan') return this.normalizeFollowupPlan(obj, schemaVersion, eventId, cueId, startByteOffset, endByteOffset, trimmed);
 
     return { domainTokens: [], diagnostics: [this.diag('CONTRACT_INVALID_TOOL_PAYLOAD', 'error', startByteOffset, endByteOffset, `不支持的工具事件类型 name="${toolName}"`, activeCueId)] };
   }
 
-  private normalizePolicyCard(obj: Readonly<Record<string, JsonValue>>, schemaVersion: SchemaVersion, eventId: string, cueId: string | undefined, activeCueMode: CueVisibilityMode | undefined, startByte: number, endByte: number): NormalizationOutcome {
+  private normalizePolicyCard(obj: Readonly<Record<string, JsonValue>>, schemaVersion: SchemaVersion, eventId: string, cueId: string | undefined, activeCueMode: CueVisibilityMode | undefined, startByte: number, endByte: number, trimmedFields: readonly TrimmedFieldDigest[] | undefined): NormalizationOutcome {
     if (activeCueMode !== 'private_referral' && ('residentPhone' in obj || 'resident_phone' in obj || 'privateCaseToken' in obj || 'private_case_token' in obj)) {
       return { domainTokens: [], diagnostics: [this.diag('CONTRACT_PUBLIC_REFERRAL_LEAK', 'error', startByte, endByte, '公开口径 policy_card 不得夹带个人私密联系或个案令牌字段', cueId)] };
     }
@@ -161,11 +162,12 @@ export class ContractNormalizer {
       kind: 'policy_card', schemaVersion, eventId, cardId, topic, generalRule, applicableGroups: groups, effectivePeriod,
       ...(cueId ? { cueId } : {}),
       ...(cautionNote ? { cautionNote } : {}),
+      ...(trimmedFields ? { trimmedFields } : {}),
     };
     return { domainTokens: [{ kind: 'tool_payload', payload, startByteOffset: startByte, endByteOffset: endByte }], diagnostics: [] };
   }
 
-  private normalizeHandoffTicket(obj: Readonly<Record<string, JsonValue>>, schemaVersion: SchemaVersion, eventId: string, cueId: string | undefined, activeCueMode: CueVisibilityMode | undefined, startByte: number, endByte: number): NormalizationOutcome {
+  private normalizeHandoffTicket(obj: Readonly<Record<string, JsonValue>>, schemaVersion: SchemaVersion, eventId: string, cueId: string | undefined, activeCueMode: CueVisibilityMode | undefined, startByte: number, endByte: number, trimmedFields: readonly TrimmedFieldDigest[] | undefined): NormalizationOutcome {
     const ticketId = this.asString(obj.ticketId ?? obj.ticket_no);
     const targetDepartment = this.asString(obj.targetDepartment ?? obj.target_dept);
     const issueSummary = this.asString(obj.issueSummary ?? obj.question_digest);
@@ -186,11 +188,12 @@ export class ContractNormalizer {
     const payload: HandoffTicketPayload = {
       kind: 'handoff_ticket', schemaVersion, eventId, ticketId, targetDepartment, issueSummary, slaHours, contactChannel, requiresMaterialCheck,
       ...(cueId ? { cueId } : {}),
+      ...(trimmedFields ? { trimmedFields } : {}),
     };
     return { domainTokens: [{ kind: 'tool_payload', payload, startByteOffset: startByte, endByteOffset: endByte }], diagnostics: [] };
   }
 
-  private normalizeFollowupPlan(obj: Readonly<Record<string, JsonValue>>, schemaVersion: SchemaVersion, eventId: string, cueId: string | undefined, startByte: number, endByte: number): NormalizationOutcome {
+  private normalizeFollowupPlan(obj: Readonly<Record<string, JsonValue>>, schemaVersion: SchemaVersion, eventId: string, cueId: string | undefined, startByte: number, endByte: number, trimmedFields: readonly TrimmedFieldDigest[] | undefined): NormalizationOutcome {
     const planId = this.asString(obj.planId ?? obj.plan_id);
     const ticketId = this.asString(obj.ticketId ?? obj.ref_ticket);
     const checklist = this.asStringArray(obj.checklist ?? obj.steps);
@@ -204,6 +207,7 @@ export class ContractNormalizer {
     const payload: FollowupPlanPayload = {
       kind: 'followup_plan', schemaVersion, eventId, planId, ticketId, checklist, deadlineHours, ownerDepartment,
       ...(cueId ? { cueId } : {}),
+      ...(trimmedFields ? { trimmedFields } : {}),
     };
     return { domainTokens: [{ kind: 'tool_payload', payload, startByteOffset: startByte, endByteOffset: endByte }], diagnostics: [] };
   }

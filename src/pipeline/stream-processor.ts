@@ -35,6 +35,12 @@ export class StageCueStreamProcessor {
     if (!Number.isInteger(this.config.maxJsonDepth) || this.config.maxJsonDepth < 2) {
       throw new Error('maxJsonDepth 必须是不少于 2 的整数');
     }
+    if (!Number.isInteger(this.config.maxFieldResidentBytes) || this.config.maxFieldResidentBytes < 0) {
+      throw new Error('maxFieldResidentBytes 必须是不小于 0 的整数');
+    }
+    if (!Number.isInteger(this.config.maxToolEventScanBytes) || this.config.maxToolEventScanBytes < 1) {
+      throw new Error('maxToolEventScanBytes 必须是正整数');
+    }
     this.utf8Cursor = new Utf8ByteCursor();
     this.jsonMachine = new IncrementalJsonMachine(this.config.maxJsonDepth);
     this.lexer = new HybridTagLexer(this.config, this.jsonMachine);
